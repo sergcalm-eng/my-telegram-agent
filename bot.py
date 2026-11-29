@@ -1,0 +1,172 @@
+import os
+import json
+import math
+import asyncio
+import datetime
+from collections import defaultdict
+from openai import OpenAI
+from dotenv import load_dotenv
+from aiogram import Bot, Dispatcher, types
+from aiogram.filters import Command
+from duckduckgo_search import DDGS
+
+load_dotenv()
+
+# --- НАСТРОЙКА DEEPSEEK ---
+client = OpenAI(
+    base_url="https://api.deepseek.com",
+    api_key=os.getenv("DEEPSEEK_API_KEY"),
+)
+
+# --- НАСТРОЙКА TELEGRAM (ДЛЯ ОБЛАКА) ---
+bot = Bot(token=os.getenv("TELEGRAM_TOKEN"))
+dp = Dispatcher()
+
+# ... (дальше идет код с инструментами и обработчиками, его не трогаем)
+
+user_histories = defaultdict(list)
+
+# --- ИНСТРУМЕНТЫ АГЕНТА ---
+def calculator(expression: str) -> str:
+    try:
+        allowed = {k: getattr(math, k) for k in dir(math) if not k.startswith("_")}
+        return str(eval(expression, {"__builtins__": {}}, allowed))
+    except Exception as e:
+        return f"Ошибка вычисления: {e}"
+
+def web_search(query: str) -> str:
+    try:
+        results = DDGS().text(query, max_results=3)
+        if not results:
+            return "Ничего не найдено."
+        return "\n\n".join([f"Заголовок: {r['title']}\nТекст: {r['body']}" for r in results])
+    except Exception as e:
+        return f"Ошибка поиска: {e}"
+
+def save_note(text: str) -> str:
+    with open("note.txt", "a", encoding="utf-8") as f:
+        f.write(text + "\n")
+    return "Заметка сохранена."
+
+def read_notes() -> str:
+    try:
+        with open("note.txt", "r", encoding="utf-8") as f:
+            return f.read() or "Заметок пока нет."
+    except FileNotFoundError:
+        return "Файл с заметками не создан."
+
+def get_current_time() -> str:
+    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+# Мы изменили функцию: теперь она не просто пишет файл, а возвращает его имя,
+# чтобы бот в основном цикле понял, что этот файл нужно отправить.
+def create_text_file(filename: str, content: str) -> str:
+    """Создает текстовый файл и возвращает его имя для отправки."""
+    safe_filename = "".join(c for c in filename if c.isalnum() or c in "._-")
+    if not safe_filename.endswith(".txt"):
+        safe_filename += ".txt"
+        
+    try:
+        with open(safe_filename, "w", encoding="utf-8") as f:
+            f.write(content)
+        return safe_filename  # Возвращаем имя, чтобы потом отправить
+    except Exception as e:
+        return f"ERROR: {e}"
+
+# Описание инструментов
+tools = [
+    {"type": "function", "function": {"name": "calculator", "description": "Математика", "parameters": {"type": "object", "properties": {"expression": {"type": "string"}}, "required": ["expression"]}}},
+    {"type": "function", "function": {"name": "web_search", "description": "Поиск в интернете", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
+    {"type": "function", "function": {"name": "save_note", "description": "Сохранить заметку", "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}}},
+    {"type": "function", "function": {"name": "read_notes", "description": "Прочитать заметки", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "get_current_time", "description": "Узнать текущую дату и время", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "create_text_file", "description": "Создать текстовый файл и отправить его пользователю в чат. Используй, если пользователь просит файл или документ.", "parameters": {"type": "object", "properties": {"filename": {"type": "string", "description": "Имя файла, например 'report'"}, "content": {"type": "string", "description": "Текст, который нужно записать в файл"}}, "required": ["filename", "content"]}}}
+]
+
+# --- ОБРАБОТЧИКИ TELEGRAM ---
+@dp.message(Command("start"))
+async def cmd_start(message: types.Message):
+    user_histories[message.chat.id].clear()
+    await message.answer("Привет! Я твой ИИ-агент. Я умею искать в интернете, узнавать время, создавать файлы и присылать их тебе!")
+
+@dp.message()
+async def handle_message(message: types.Message):
+    chat_id = message.chat.id
+    user_text = message.text
+    
+    user_histories[chat_id].append({"role": "user", "content": user_text})
+    
+    if len(user_histories[chat_id]) > 10:
+        user_histories[chat_id] = user_histories[chat_id][-10:]
+
+    await message.answer("🤔 Думаю...")
+
+    messages = [
+        {"role": "system", "content": "Ты — полезный ИИ-агент. Отвечай коротко и по делу. Если пользователь просит создать файл или отчет, используй create_text_file."}
+    ] + user_histories[chat_id]
+
+    try:
+        response = client.chat.completions.create(
+            model="deepseek-chat",
+            messages=messages,
+            tools=tools,
+            tool_choice="auto"
+        )
+        msg = response.choices[0].message
+        file_to_send = None # Переменная для хранения имени файла
+
+        if msg.tool_calls:
+            for tool_call in msg.tool_calls:
+                func_name = tool_call.function.name
+                args = json.loads(tool_call.function.arguments)
+                
+                print(f"🔧 Бот использует инструмент: {func_name}({args})")
+                
+                if func_name == "calculator":
+                    result = calculator(**args)
+                elif func_name == "web_search":
+                    result = web_search(**args)
+                elif func_name == "save_note":
+                    result = save_note(**args)
+                elif func_name == "read_notes":
+                    result = read_notes()
+                elif func_name == "get_current_time":
+                    result = get_current_time()
+                elif func_name == "create_text_file":
+                    result = create_text_file(**args)
+                    if not result.startswith("ERROR"):
+                        file_to_send = result # Запоминаем, что нужно отправить файл
+                else:
+                    result = "Неизвестный инструмент"
+                
+                messages.append(msg)
+                messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": str(result)})
+
+            # Просим модель сформулировать ответ
+            second_response = client.chat.completions.create(
+                model="deepseek-chat",
+                messages=messages
+            )
+            final_answer = second_response.choices[0].message.content
+        else:
+            final_answer = msg.content
+
+        user_histories[chat_id].append({"role": "assistant", "content": final_answer})
+        await message.answer(final_answer)
+
+        # Если был создан файл — отправляем его в чат
+        if file_to_send:
+            from aiogram.types import FSInputFile
+            document = FSInputFile(file_to_send)
+            await message.answer_document(document, caption=f"📄 Вот ваш файл: {file_to_send}")
+
+    except Exception as e:
+        await message.answer(f"Произошла ошибка: {e}")
+
+# --- ЗАПУСК ---
+async def main():
+    print("Бот запущен! Нажми Ctrl+C для остановки.")
+    await dp.start_polling(bot)
+
+if __name__ == "__main__":
+    asyncio.run(main())
