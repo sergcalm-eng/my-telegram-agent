@@ -35,10 +35,15 @@ scheduler = AsyncIOScheduler()
 async def send_reminder(chat_id: int, text: str):
     await bot.send_message(chat_id, f"🔔 Напоминание: {text}")
 
-def add_reminder(chat_id: int, text: str, minutes: int) -> str:
-    run_date = datetime.datetime.now() + datetime.timedelta(minutes=minutes)
-    scheduler.add_job(send_reminder, 'date', run_date=run_date, args=[chat_id, text])
-    return f"Ок, напомню через {minutes} мин: '{text}'"
+def add_reminder(chat_id: int, text: str, target_datetime_str: str) -> str:
+    try:
+        target_time = datetime.datetime.strptime(target_datetime_str, "%Y-%m-%d %H:%M")
+        if target_time < datetime.datetime.now():
+            return "Ошибка: указанное время уже прошло."
+        scheduler.add_job(send_reminder, 'date', run_date=target_time, args=[chat_id, text])
+        return f"Ок, напомню {target_time.strftime('%d.%m.%Y в %H:%M')}: '{text}'"
+    except ValueError:
+        return "Ошибка: неверный формат даты. Используй 'ГГГГ-ММ-ДД ЧЧ:ММ'."
 
 # Память для каждого пользователя
 user_histories = defaultdict(list)
@@ -122,20 +127,20 @@ tools = [
     {"type": "function", "function": {"name": "add_db_note", "description": "Сохранить заметку в базу данных", "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}}},
     {"type": "function", "function": {"name": "read_db_notes", "description": "Прочитать все заметки из базы данных", "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {"name": "get_current_time", "description": "Узнать текущую дату и время", "parameters": {"type": "object", "properties": {}}}},
-    {"type": "function", "function": {"name": "create_text_file", "description": "Создать текстовый файл и отправить его пользователю в чат. Используй, если пользователь просит файл или документ.", "parameters": {"type": "object", "properties": {"filename": {"type": "string", "description": "Имя файла, например 'report'"}, "content": {"type": "string", "description": "Текст, который нужно записать в файл"}}, "required": ["filename", "content"]}}},
-    {"type": "function", "function": {"name": "set_reminder", "description": "Поставить напоминание. Используй, когда пользователь просит напомнить о чем-то через N минут.", "parameters": {"type": "object", "properties": {"text": {"type": "string", "description": "О чем напомнить"}, "minutes": {"type": "integer", "description": "Через сколько минут напомнить"}}, "required": ["text", "minutes"]}}}
+    {"type": "function", "function": {"name": "create_text_file", "description": "Создать текстовый файл и отправить его пользователю в чат.", "parameters": {"type": "object", "properties": {"filename": {"type": "string"}, "content": {"type": "string"}}, "required": ["filename", "content"]}}},
+    {"type": "function", "function": {"name": "set_reminder", "description": "Поставить напоминание на конкретную дату и время. Всегда запрашивай точную дату и время в формате 'ГГГГ-ММ-ДД ЧЧ:ММ'.", "parameters": {"type": "object", "properties": {"text": {"type": "string", "description": "О чем напомнить"}, "target_datetime_str": {"type": "string", "description": "Дата и время в формате '2026-12-11 16:00'"}}, "required": ["text", "target_datetime_str"]}}}
 ]
 
 # --- ОБРАБОТЧИКИ TELEGRAM ---
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
     user_histories[message.chat.id].clear()
-    await message.answer("Привет! Я твой ИИ-агент. Я умею искать в интернете, считать, создавать файлы, вести заметки и ставить напоминания!")
+    await message.answer("Привет! Я твой ИИ-агент. Я умею искать, считать, вести заметки и ставить напоминания на точное время!")
 
 @dp.message(Command("reset"))
 async def cmd_reset(message: types.Message):
     user_histories[message.chat.id].clear()
-    await message.answer("🧹 История диалога очищена. О чем поговорим с чистого листа?")
+    await message.answer("🧹 История диалога очищена.")
 
 @dp.message()
 async def handle_message(message: types.Message):
@@ -150,7 +155,7 @@ async def handle_message(message: types.Message):
     await message.answer("🤔 Думаю...")
 
     messages = [
-        {"role": "system", "content": "Ты — полезный ИИ-агент. Отвечай коротко и по делу. Если нужно найти информацию — используй поиск. Если нужно посчитать — используй калькулятор. Если нужно напомнить — используй set_reminder."}
+        {"role": "system", "content": "Ты — полезный ИИ-агент. Отвечай коротко. Если просят напомнить — используй set_reminder, переводя дату в формат 'ГГГГ-ММ-ДД ЧЧ:ММ'."}
     ] + user_histories[chat_id]
 
     try:
@@ -221,7 +226,7 @@ async def handle_message(message: types.Message):
 
 # --- ЗАПУСК ---
 async def main():
-    scheduler.start() # Запускаем планировщик напоминаний
+    scheduler.start()
     print("Бот запущен! Нажми Ctrl+C для остановки.")
     await dp.start_polling(bot)
 
