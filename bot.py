@@ -4,6 +4,7 @@ import math
 import asyncio
 import datetime
 import sqlite3
+import re
 from collections import defaultdict
 from openai import OpenAI
 from dotenv import load_dotenv
@@ -132,7 +133,7 @@ tools = [
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
     user_histories[message.chat.id].clear()
-    await message.answer("Привет! Я твой ИИ-агент. Напиши, и я постараюсь помочь. Я умею искать, считать, создавать файлы, вести заметки и ставить напоминания.")
+    await message.answer("Привет! Я твой ИИ-агент. Напиши, и я постараюсь помочь.")
 
 @dp.message(Command("reset"))
 async def cmd_reset(message: types.Message):
@@ -164,8 +165,23 @@ async def handle_message(message: types.Message):
         msg = response.choices[0].message
         file_to_send = None
 
-        # Защита от бага DSML
+        # --- ЗАЩИТА И ПАРСИНГ БАГА DEEPSEEK ---
         if msg.content and "DSML" in msg.content:
+            if "set_reminder" in msg.content:
+                text_match = re.search(r'name="(reminder_text|text)" string="true">([^<]+)<', msg.content)
+                reminder_text = text_match.group(2).strip() if text_match else "Напоминание"
+                
+                date_match = re.search(r'name="(reminder_datetime|target_datetime_str|datetime)" string="true">([^<]+)<', msg.content)
+                
+                if date_match:
+                    target_time = date_match.group(2).strip()
+                    result = add_reminder(chat_id, reminder_text, target_time)
+                    await message.answer(result)
+                    return
+                else:
+                    await message.answer("⚠️ Не смог распознать время. Напиши, например: 'Напомни 2026-12-06 15:30 выпить воды'.")
+                    return
+            
             await message.answer("⚠️ Произошел сбой в модели. Попробуй переформулировать запрос.")
             return
 
