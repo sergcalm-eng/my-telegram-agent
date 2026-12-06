@@ -14,7 +14,7 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.telegram import TelegramAPIServer
 from duckduckgo_search import DDGS
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-
+import pytz
 load_dotenv()
 
 # --- НАСТРОЙКА DEEPSEEK ---
@@ -107,8 +107,9 @@ def web_search(query: str) -> str:
         return f"Ошибка поиска: {e}"
 
 def get_current_time() -> str:
-    def get_current_time() -> str:
-     return (datetime.datetime.now() + datetime.timedelta(hours=3)).strftime("%Y-%m-%d %H:%M:%S")
+    moscow_tz = pytz.timezone('Europe/Moscow')
+    now = datetime.datetime.now(moscow_tz)
+    return now.strftime("%Y-%m-%d %H:%M:%S")
 
 # Описание инструментов (мы оставили их для поиска и т.д., но напоминания обрабатываем сами)
 tools = [
@@ -131,9 +132,11 @@ async def handle_message(message: types.Message):
     user_text = message.text
     
     # --- 0. ПЕРЕХВАТ ВРЕМЕНИ (БЕЗ DEEPSEEK) ---
-    if "сколько" in user_text.lower() and "врем" in user_text.lower():
-        now = datetime.datetime.now().strftime("%H:%M:%S, %d.%m.%Y")
-        await message.answer(f"🕒 Сейчас {now}")
+    if ("сколько" in user_text.lower() and "врем" in user_text.lower()) or ("по москве" in user_text.lower()):
+        moscow_tz = pytz.timezone('Europe/Moscow')
+        now = datetime.datetime.now(moscow_tz)
+        time_str = now.strftime("%H:%M:%S, %d.%m.%Y")
+        await message.answer(f"🕒 Сейчас {time_str}")
         return
     # ------------------------------------------
 

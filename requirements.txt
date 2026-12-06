@@ -4,3 +4,4 @@ aiogram
 duckduckgo-search
 aiohttp
 apscheduler
+pytz
