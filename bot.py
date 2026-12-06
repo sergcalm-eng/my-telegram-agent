@@ -29,7 +29,7 @@ session = AiohttpSession(api=api_server)
 bot = Bot(token=os.getenv("TELEGRAM_TOKEN"), session=session)
 dp = Dispatcher()
 
-# --- ПЛАНИРОВЩИК ЗАДАЧ ---
+# --- ПЛАНИРОВЩИК ЗАДАЧ (НАПОМИНАНИЯ) ---
 scheduler = AsyncIOScheduler()
 
 async def send_reminder(chat_id: int, text: str):
@@ -37,13 +37,16 @@ async def send_reminder(chat_id: int, text: str):
 
 def add_reminder(chat_id: int, text: str, target_datetime_str: str) -> str:
     try:
+        # Ожидаем формат "ГГГГ-ММ-ДД ЧЧ:ММ"
         target_time = datetime.datetime.strptime(target_datetime_str, "%Y-%m-%d %H:%M")
+        
         if target_time < datetime.datetime.now():
-            return "Ошибка: указанное время уже прошло."
+            return "Ошибка: указанное время уже прошло. Назови будущую дату и время."
+            
         scheduler.add_job(send_reminder, 'date', run_date=target_time, args=[chat_id, text])
         return f"Ок, напомню {target_time.strftime('%d.%m.%Y в %H:%M')}: '{text}'"
     except ValueError:
-        return "Ошибка: неверный формат даты. Используй 'ГГГГ-ММ-ДД ЧЧ:ММ'."
+        return "Ошибка: неверный формат даты. Скажи боту дату и время, например: '2026-12-11 16:00'."
 
 # Память для каждого пользователя
 user_histories = defaultdict(list)
@@ -140,7 +143,7 @@ async def cmd_start(message: types.Message):
 @dp.message(Command("reset"))
 async def cmd_reset(message: types.Message):
     user_histories[message.chat.id].clear()
-    await message.answer("🧹 История диалога очищена.")
+    await message.answer("🧹 История диалога очищена. О чем поговорим с чистого листа?")
 
 @dp.message()
 async def handle_message(message: types.Message):
@@ -155,7 +158,7 @@ async def handle_message(message: types.Message):
     await message.answer("🤔 Думаю...")
 
     messages = [
-        {"role": "system", "content": "Ты — полезный ИИ-агент. Отвечай коротко. Если просят напомнить — используй set_reminder, переводя дату в формат 'ГГГГ-ММ-ДД ЧЧ:ММ'."}
+        {"role": "system", "content": "Ты — полезный ИИ-агент. Отвечай коротко и по делу. Если нужно найти информацию — используй поиск. Если нужно посчитать — используй калькулятор. Если нужно напомнить — используй set_reminder, переводя дату в формат 'ГГГГ-ММ-ДД ЧЧ:ММ'."}
     ] + user_histories[chat_id]
 
     try:
@@ -226,7 +229,7 @@ async def handle_message(message: types.Message):
 
 # --- ЗАПУСК ---
 async def main():
-    scheduler.start()
+    scheduler.start() # Запускаем планировщик напоминаний
     print("Бот запущен! Нажми Ctrl+C для остановки.")
     await dp.start_polling(bot)
 
