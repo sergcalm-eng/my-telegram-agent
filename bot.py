@@ -39,6 +39,8 @@ async def send_reminder(chat_id: int, text: str):
 def add_reminder(chat_id: int, text: str, target_datetime_str: str) -> str:
     try:
         target_time = datetime.datetime.strptime(target_datetime_str, "%Y-%m-%d %H:%M")
+                # Корректировка на московское время (UTC+3)
+        target_time = target_time + datetime.timedelta(hours=3)
         if target_time < datetime.datetime.now():
             return "Ошибка: указанное время уже прошло."
         scheduler.add_job(send_reminder, 'date', run_date=target_time, args=[chat_id, text])
@@ -105,7 +107,8 @@ def web_search(query: str) -> str:
         return f"Ошибка поиска: {e}"
 
 def get_current_time() -> str:
-    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    def get_current_time() -> str:
+     return (datetime.datetime.now() + datetime.timedelta(hours=3)).strftime("%Y-%m-%d %H:%M:%S")
 
 # Описание инструментов (мы оставили их для поиска и т.д., но напоминания обрабатываем сами)
 tools = [
@@ -144,7 +147,7 @@ async def handle_message(message: types.Message):
         min_match = re.search(r'через (\d+) (?:минут|мин)', user_text, re.IGNORECASE)
         if min_match:
             minutes = int(min_match.group(1))
-            target_time = datetime.datetime.now() + datetime.timedelta(minutes=minutes)
+            target_time = datetime.datetime.now() + datetime.timedelta(minutes=minutes, hours=3)
             target_str = target_time.strftime("%Y-%m-%d %H:%M")
             result = add_reminder(chat_id, reminder_text, target_str)
             await message.answer(result)
