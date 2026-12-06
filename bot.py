@@ -43,17 +43,47 @@ def web_search(query: str) -> str:
     except Exception as e:
         return f"Ошибка поиска: {e}"
 
-def save_note(text: str) -> str:
-    with open("note.txt", "a", encoding="utf-8") as f:
-        f.write(text + "\n")
-    return "Заметка сохранена."
+import sqlite3
 
-def read_notes() -> str:
-    try:
-        with open("note.txt", "r", encoding="utf-8") as f:
-            return f.read() or "Заметок пока нет."
-    except FileNotFoundError:
-        return "Файл с заметками не создан."
+# --- БАЗА ДАННЫХ ДЛЯ ЗАМЕТОК ---
+def init_notes_db():
+    conn = sqlite3.connect('notes.db')
+    cursor = conn.cursor()
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS notes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            text TEXT,
+            date TEXT
+        )
+    ''')
+    conn.commit()
+    conn.close()
+
+init_notes_db() # Создаем таблицу при запуске
+
+def add_db_note(text: str) -> str:
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    conn = sqlite3.connect('notes.db')
+    cursor = conn.cursor()
+    cursor.execute('INSERT INTO notes (text, date) VALUES (?, ?)', (text, now))
+    conn.commit()
+    conn.close()
+    return f"Заметка сохранена в базе: '{text}'"
+
+def read_db_notes() -> str:
+    conn = sqlite3.connect('notes.db')
+    cursor = conn.cursor()
+    cursor.execute('SELECT id, text, date FROM notes ORDER BY id DESC')
+    rows = cursor.fetchall()
+    conn.close()
+    
+    if not rows:
+        return "Заметок пока нет."
+    
+    result = "📝 Твои заметки:\n"
+    for row in rows:
+        result += f"{row[0]}. [{row[2]}] {row[1]}\n"
+    return result
 
 def get_current_time() -> str:
     return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -77,8 +107,8 @@ def create_text_file(filename: str, content: str) -> str:
 tools = [
     {"type": "function", "function": {"name": "calculator", "description": "Математика", "parameters": {"type": "object", "properties": {"expression": {"type": "string"}}, "required": ["expression"]}}},
     {"type": "function", "function": {"name": "web_search", "description": "Поиск в интернете", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
-    {"type": "function", "function": {"name": "save_note", "description": "Сохранить заметку", "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}}},
-    {"type": "function", "function": {"name": "read_notes", "description": "Прочитать заметки", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "add_db_note", "description": "Сохранить заметку в базу данных", "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}}},
+    {"type": "function", "function": {"name": "read_db_notes", "description": "Прочитать все заметки из базы данных", "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {"name": "get_current_time", "description": "Узнать текущую дату и время", "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {"name": "create_text_file", "description": "Создать текстовый файл и отправить его пользователю в чат. Используй, если пользователь просит файл или документ.", "parameters": {"type": "object", "properties": {"filename": {"type": "string", "description": "Имя файла, например 'report'"}, "content": {"type": "string", "description": "Текст, который нужно записать в файл"}}, "required": ["filename", "content"]}}}
 ]
@@ -146,10 +176,10 @@ async def handle_message(message: types.Message):
                         result = calculator(**args)
                     elif func_name == "web_search":
                         result = web_search(**args)
-                    elif func_name == "save_note":
-                        result = save_note(**args)
-                    elif func_name == "read_notes":
-                        result = read_notes()
+                    elif func_name == "add_db_note":
+                        result = add_db_note(**args)
+                    elif func_name == "read_db_notes":
+                        result = read_db_notes()
                     elif func_name == "get_current_time":
                         result = get_current_time()
                     elif func_name == "create_text_file":
