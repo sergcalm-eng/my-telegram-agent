@@ -219,7 +219,7 @@ async def handle_image(message: types.Message):
 
         # Отправляем запрос в DeepSeek
         response = client.chat.completions.create(
-            model="deepseek-chat", 
+           model="deepseek-flash", 
             messages=[
                 {
                     "role": "user",
