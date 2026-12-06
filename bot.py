@@ -3,12 +3,16 @@ import json
 import math
 import asyncio
 import datetime
+import sqlite3
 from collections import defaultdict
 from openai import OpenAI
 from dotenv import load_dotenv
 from aiogram import Bot, Dispatcher, types
 from aiogram.filters import Command
+from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.client.telegram import TelegramAPIServer
 from duckduckgo_search import DDGS
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 load_dotenv()
 
@@ -18,32 +22,26 @@ client = OpenAI(
     api_key=os.getenv("DEEPSEEK_API_KEY"),
 )
 
-# --- НАСТРОЙКА TELEGRAM (ДЛЯ ОБЛАКА) ---
-bot = Bot(token=os.getenv("TELEGRAM_TOKEN"))
+# --- НАСТРОЙКА TELEGRAM (ЧЕРЕЗ CLOUDFLARE) ---
+WORKER_URL = "https://tg-proxy.serg-calm.workers.dev"
+api_server = TelegramAPIServer.from_base(WORKER_URL)
+session = AiohttpSession(api=api_server)
+bot = Bot(token=os.getenv("TELEGRAM_TOKEN"), session=session)
 dp = Dispatcher()
 
-# ... (дальше идет код с инструментами и обработчиками, его не трогаем)
+# --- ПЛАНИРОВЩИК ЗАДАЧ ---
+scheduler = AsyncIOScheduler()
 
+async def send_reminder(chat_id: int, text: str):
+    await bot.send_message(chat_id, f"🔔 Напоминание: {text}")
+
+def add_reminder(chat_id: int, text: str, minutes: int) -> str:
+    run_date = datetime.datetime.now() + datetime.timedelta(minutes=minutes)
+    scheduler.add_job(send_reminder, 'date', run_date=run_date, args=[chat_id, text])
+    return f"Ок, напомню через {minutes} мин: '{text}'"
+
+# Память для каждого пользователя
 user_histories = defaultdict(list)
-
-# --- ИНСТРУМЕНТЫ АГЕНТА ---
-def calculator(expression: str) -> str:
-    try:
-        allowed = {k: getattr(math, k) for k in dir(math) if not k.startswith("_")}
-        return str(eval(expression, {"__builtins__": {}}, allowed))
-    except Exception as e:
-        return f"Ошибка вычисления: {e}"
-
-def web_search(query: str) -> str:
-    try:
-        results = DDGS().text(query, max_results=3)
-        if not results:
-            return "Ничего не найдено."
-        return "\n\n".join([f"Заголовок: {r['title']}\nТекст: {r['body']}" for r in results])
-    except Exception as e:
-        return f"Ошибка поиска: {e}"
-
-import sqlite3
 
 # --- БАЗА ДАННЫХ ДЛЯ ЗАМЕТОК ---
 def init_notes_db():
@@ -59,7 +57,7 @@ def init_notes_db():
     conn.commit()
     conn.close()
 
-init_notes_db() # Создаем таблицу при запуске
+init_notes_db()
 
 def add_db_note(text: str) -> str:
     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -85,13 +83,27 @@ def read_db_notes() -> str:
         result += f"{row[0]}. [{row[2]}] {row[1]}\n"
     return result
 
+# --- ИНСТРУМЕНТЫ АГЕНТА ---
+def calculator(expression: str) -> str:
+    try:
+        allowed = {k: getattr(math, k) for k in dir(math) if not k.startswith("_")}
+        return str(eval(expression, {"__builtins__": {}}, allowed))
+    except Exception as e:
+        return f"Ошибка вычисления: {e}"
+
+def web_search(query: str) -> str:
+    try:
+        results = DDGS().text(query, max_results=3)
+        if not results:
+            return "Ничего не найдено."
+        return "\n\n".join([f"Заголовок: {r['title']}\nТекст: {r['body']}" for r in results])
+    except Exception as e:
+        return f"Ошибка поиска: {e}"
+
 def get_current_time() -> str:
     return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-# Мы изменили функцию: теперь она не просто пишет файл, а возвращает его имя,
-# чтобы бот в основном цикле понял, что этот файл нужно отправить.
 def create_text_file(filename: str, content: str) -> str:
-    """Создает текстовый файл и возвращает его имя для отправки."""
     safe_filename = "".join(c for c in filename if c.isalnum() or c in "._-")
     if not safe_filename.endswith(".txt"):
         safe_filename += ".txt"
@@ -99,7 +111,7 @@ def create_text_file(filename: str, content: str) -> str:
     try:
         with open(safe_filename, "w", encoding="utf-8") as f:
             f.write(content)
-        return safe_filename  # Возвращаем имя, чтобы потом отправить
+        return safe_filename
     except Exception as e:
         return f"ERROR: {e}"
 
@@ -110,21 +122,15 @@ tools = [
     {"type": "function", "function": {"name": "add_db_note", "description": "Сохранить заметку в базу данных", "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}}},
     {"type": "function", "function": {"name": "read_db_notes", "description": "Прочитать все заметки из базы данных", "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {"name": "get_current_time", "description": "Узнать текущую дату и время", "parameters": {"type": "object", "properties": {}}}},
-    {"type": "function", "function": {"name": "create_text_file", "description": "Создать текстовый файл и отправить его пользователю в чат. Используй, если пользователь просит файл или документ.", "parameters": {"type": "object", "properties": {"filename": {"type": "string", "description": "Имя файла, например 'report'"}, "content": {"type": "string", "description": "Текст, который нужно записать в файл"}}, "required": ["filename", "content"]}}}
+    {"type": "function", "function": {"name": "create_text_file", "description": "Создать текстовый файл и отправить его пользователю в чат. Используй, если пользователь просит файл или документ.", "parameters": {"type": "object", "properties": {"filename": {"type": "string", "description": "Имя файла, например 'report'"}, "content": {"type": "string", "description": "Текст, который нужно записать в файл"}}, "required": ["filename", "content"]}}},
+    {"type": "function", "function": {"name": "set_reminder", "description": "Поставить напоминание. Используй, когда пользователь просит напомнить о чем-то через N минут.", "parameters": {"type": "object", "properties": {"text": {"type": "string", "description": "О чем напомнить"}, "minutes": {"type": "integer", "description": "Через сколько минут напомнить"}}, "required": ["text", "minutes"]}}}
 ]
 
 # --- ОБРАБОТЧИКИ TELEGRAM ---
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
     user_histories[message.chat.id].clear()
-    await message.answer("Привет! Я твой ИИ-агент. Я умею искать в интернете, узнавать время, создавать файлы и присылать их тебе!")
-
-
-# --- ОБРАБОТЧИКИ TELEGRAM ---
-@dp.message(Command("start"))
-async def cmd_start(message: types.Message):
-    user_histories[message.chat.id].clear()
-    await message.answer("Привет! Я твой ИИ-агент. Напиши мне что-нибудь, и я постараюсь помочь. Я умею искать в интернете, считать, создавать файлы и вести учет расходов (если ты обновил код).")
+    await message.answer("Привет! Я твой ИИ-агент. Я умею искать в интернете, считать, создавать файлы, вести заметки и ставить напоминания!")
 
 @dp.message(Command("reset"))
 async def cmd_reset(message: types.Message):
@@ -136,18 +142,15 @@ async def handle_message(message: types.Message):
     chat_id = message.chat.id
     user_text = message.text
     
-    # 1. Добавляем сообщение в память
     user_histories[chat_id].append({"role": "user", "content": user_text})
     
-    # 2. Обрезаем память (оставляем 10 последних)
     if len(user_histories[chat_id]) > 10:
         user_histories[chat_id] = user_histories[chat_id][-10:]
 
     await message.answer("🤔 Думаю...")
 
-    # 3. Формируем запрос к DeepSeek
     messages = [
-        {"role": "system", "content": "Ты — полезный ИИ-агент. Отвечай коротко и по делу. Если нужно найти информацию — используй поиск. Если нужно посчитать — используй калькулятор."}
+        {"role": "system", "content": "Ты — полезный ИИ-агент. Отвечай коротко и по делу. Если нужно найти информацию — используй поиск. Если нужно посчитать — используй калькулятор. Если нужно напомнить — используй set_reminder."}
     ] + user_histories[chat_id]
 
     try:
@@ -160,17 +163,14 @@ async def handle_message(message: types.Message):
         msg = response.choices[0].message
         file_to_send = None
 
-        # 4. Обработка вызова инструментов (с защитой от ошибки tool_calls)
         if msg.tool_calls:
-            messages.append(msg) # Обязательно добавляем запрос ассистента
-            
+            messages.append(msg)
             for tool_call in msg.tool_calls:
                 func_name = tool_call.function.name
                 args = json.loads(tool_call.function.arguments)
                 
                 print(f"🔧 Бот использует инструмент: {func_name}({args})")
                 
-                # Защита: если инструмент упадет с ошибкой, бот не сломается
                 try:
                     if func_name == "calculator":
                         result = calculator(**args)
@@ -186,19 +186,19 @@ async def handle_message(message: types.Message):
                         result = create_text_file(**args)
                         if not str(result).startswith("ERROR"):
                             file_to_send = result
+                    elif func_name == "set_reminder":
+                        result = add_reminder(chat_id, **args)
                     else:
                         result = "Неизвестный инструмент"
                 except Exception as tool_err:
                     result = f"Ошибка выполнения инструмента: {tool_err}"
                 
-                # Обязательно отвечаем на каждый tool_call
                 messages.append({
                     "role": "tool",
                     "tool_call_id": tool_call.id,
                     "content": str(result)
                 })
 
-            # Второй запрос, чтобы модель сформулировала ответ на основе данных
             second_response = client.chat.completions.create(
                 model="deepseek-chat",
                 messages=messages
@@ -207,7 +207,6 @@ async def handle_message(message: types.Message):
         else:
             final_answer = msg.content
 
-        # 5. Сохраняем ответ и отправляем пользователю
         user_histories[chat_id].append({"role": "assistant", "content": final_answer})
         await message.answer(final_answer)
 
@@ -218,12 +217,11 @@ async def handle_message(message: types.Message):
 
     except Exception as e:
         await message.answer(f"Произошла ошибка: {e}")
-        # Важно: чтобы ошибка не ломала память навсегда
         user_histories[chat_id].append({"role": "assistant", "content": "Ошибка обработки запроса."})
-
 
 # --- ЗАПУСК ---
 async def main():
+    scheduler.start() # Запускаем планировщик напоминаний
     print("Бот запущен! Нажми Ctrl+C для остановки.")
     await dp.start_polling(bot)
 

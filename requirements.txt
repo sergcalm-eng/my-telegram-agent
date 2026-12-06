@@ -3,3 +3,4 @@ python-dotenv
 aiogram
 duckduckgo-search
 aiohttp
+apscheduler
