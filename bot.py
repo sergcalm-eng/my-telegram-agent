@@ -4,6 +4,7 @@ import math
 import asyncio
 import datetime
 import sqlite3
+import re
 from collections import defaultdict
 from openai import OpenAI
 from dotenv import load_dotenv
@@ -37,31 +38,22 @@ async def send_reminder(chat_id: int, text: str):
 
 def add_reminder(chat_id: int, text: str, target_datetime_str: str) -> str:
     try:
-        # Ожидаем формат "ГГГГ-ММ-ДД ЧЧ:ММ"
         target_time = datetime.datetime.strptime(target_datetime_str, "%Y-%m-%d %H:%M")
-        
         if target_time < datetime.datetime.now():
-            return "Ошибка: указанное время уже прошло. Назови будущую дату и время."
-            
+            return "Ошибка: указанное время уже прошло."
         scheduler.add_job(send_reminder, 'date', run_date=target_time, args=[chat_id, text])
         return f"Ок, напомню {target_time.strftime('%d.%m.%Y в %H:%M')}: '{text}'"
     except ValueError:
-        return "Ошибка: неверный формат даты. Скажи боту дату и время, например: '2026-12-11 16:00'."
+        return "Ошибка: неверный формат даты."
 
-# Память для каждого пользователя
+# Память
 user_histories = defaultdict(list)
 
 # --- БАЗА ДАННЫХ ДЛЯ ЗАМЕТОК ---
 def init_notes_db():
     conn = sqlite3.connect('notes.db')
     cursor = conn.cursor()
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS notes (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            text TEXT,
-            date TEXT
-        )
-    ''')
+    cursor.execute('''CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, date TEXT)''')
     conn.commit()
     conn.close()
 
@@ -82,74 +74,63 @@ def read_db_notes() -> str:
     cursor.execute('SELECT id, text, date FROM notes ORDER BY id DESC')
     rows = cursor.fetchall()
     conn.close()
-    
-    if not rows:
-        return "Заметок пока нет."
-    
+    if not rows: return "Заметок пока нет."
     result = "📝 Твои заметки:\n"
     for row in rows:
         result += f"{row[0]}. [{row[2]}] {row[1]}\n"
     return result
 
-# --- ИНСТРУМЕНТЫ АГЕНТА ---
+# --- ИНСТРУМЕНТЫ ---
 def calculator(expression: str) -> str:
     try:
         allowed = {k: getattr(math, k) for k in dir(math) if not k.startswith("_")}
         return str(eval(expression, {"__builtins__": {}}, allowed))
-    except Exception as e:
-        return f"Ошибка вычисления: {e}"
+    except Exception as e: return f"Ошибка вычисления: {e}"
 
 def web_search(query: str) -> str:
     try:
         results = DDGS().text(query, max_results=3)
-        if not results:
-            return "Ничего не найдено."
+        if not results: return "Ничего не найдено."
         return "\n\n".join([f"Заголовок: {r['title']}\nТекст: {r['body']}" for r in results])
-    except Exception as e:
-        return f"Ошибка поиска: {e}"
+    except Exception as e: return f"Ошибка поиска: {e}"
 
 def get_current_time() -> str:
     return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 def create_text_file(filename: str, content: str) -> str:
     safe_filename = "".join(c for c in filename if c.isalnum() or c in "._-")
-    if not safe_filename.endswith(".txt"):
-        safe_filename += ".txt"
-        
+    if not safe_filename.endswith(".txt"): safe_filename += ".txt"
     try:
-        with open(safe_filename, "w", encoding="utf-8") as f:
-            f.write(content)
+        with open(safe_filename, "w", encoding="utf-8") as f: f.write(content)
         return safe_filename
-    except Exception as e:
-        return f"ERROR: {e}"
+    except Exception as e: return f"ERROR: {e}"
 
-# Описание инструментов
+# Описание инструментов (оставляем для совместимости)
 tools = [
     {"type": "function", "function": {"name": "calculator", "description": "Математика", "parameters": {"type": "object", "properties": {"expression": {"type": "string"}}, "required": ["expression"]}}},
     {"type": "function", "function": {"name": "web_search", "description": "Поиск в интернете", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
-    {"type": "function", "function": {"name": "add_db_note", "description": "Сохранить заметку в базу данных", "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}}},
-    {"type": "function", "function": {"name": "read_db_notes", "description": "Прочитать все заметки из базы данных", "parameters": {"type": "object", "properties": {}}}},
-    {"type": "function", "function": {"name": "get_current_time", "description": "Узнать текущую дату и время", "parameters": {"type": "object", "properties": {}}}},
-    {"type": "function", "function": {"name": "create_text_file", "description": "Создать текстовый файл и отправить его пользователю в чат. Используй, если пользователь просит файл или документ.", "parameters": {"type": "object", "properties": {"filename": {"type": "string", "description": "Имя файла, например 'report'"}, "content": {"type": "string", "description": "Текст, который нужно записать в файл"}}, "required": ["filename", "content"]}}},
-    {"type": "function", "function": {"name": "set_reminder", "description": "Поставить напоминание на конкретную дату и время. Всегда запрашивай у пользователя точную дату и время в формате 'ГГГГ-ММ-ДД ЧЧ:ММ'.", "parameters": {"type": "object", "properties": {"text": {"type": "string", "description": "О чем напомнить"}, "target_datetime_str": {"type": "string", "description": "Дата и время в формате '2026-12-11 16:00'"}}, "required": ["text", "target_datetime_str"]}}}
+    {"type": "function", "function": {"name": "add_db_note", "description": "Сохранить заметку", "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}}},
+    {"type": "function", "function": {"name": "read_db_notes", "description": "Прочитать заметки", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "get_current_time", "description": "Узнать время", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "create_text_file", "description": "Создать файл", "parameters": {"type": "object", "properties": {"filename": {"type": "string"}, "content": {"type": "string"}}, "required": ["filename", "content"]}}},
+    {"type": "function", "function": {"name": "set_reminder", "description": "Напоминание", "parameters": {"type": "object", "properties": {"text": {"type": "string"}, "target_datetime_str": {"type": "string"}}, "required": ["text", "target_datetime_str"]}}}
 ]
 
-# --- ОБРАБОТЧИКИ TELEGRAM ---
+# --- ОБРАБОТЧИКИ ---
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
     user_histories[message.chat.id].clear()
-    await message.answer("Привет! Я твой ИИ-агент. Я умею искать в интернете, считать, создавать файлы, вести заметки и ставить напоминания!")
+    await message.answer("Привет! Я твой ИИ-агент. Напиши мне что-нибудь!")
 
 @dp.message(Command("reset"))
 async def cmd_reset(message: types.Message):
     user_histories[message.chat.id].clear()
-    await message.answer("🧹 История диалога очищена. О чем поговорим с чистого листа?")
+    await message.answer("🧹 История очищена.")
 
 @dp.message()
 async def handle_message(message: types.Message):
     chat_id = message.chat.id
     user_text = message.text
-    
     user_histories[chat_id].append({"role": "user", "content": user_text})
     
     if len(user_histories[chat_id]) > 10:
@@ -158,84 +139,56 @@ async def handle_message(message: types.Message):
     await message.answer("🤔 Думаю...")
 
     messages = [
-        {"role": "system", "content": "Ты — полезный ИИ-агент. Отвечай коротко и по делу. Если нужно найти информацию — используй поиск. Если нужно посчитать — используй калькулятор. Если нужно напомнить — используй set_reminder. ВАЖНО: всегда передавай дату в формате 'ГГГГ-ММ-ДД ЧЧ:ММ'."}
+        {"role": "system", "content": "Ты — полезный ИИ-агент. Отвечай коротко. Если просят напомнить — пиши время в формате ГГГГ-ММ-ДД ЧЧ:ММ."}
     ] + user_histories[chat_id]
 
     try:
+        # ОТКЛЮЧАЕМ авто-вызов инструментов, чтобы не было бага DSML
         response = client.chat.completions.create(
             model="deepseek-chat",
             messages=messages,
             tools=tools,
-            tool_choice="auto"
+            tool_choice="none" # <--- ГЛАВНОЕ ИСПРАВЛЕНИЕ
         )
         msg = response.choices[0].message
+        answer_text = msg.content
         file_to_send = None
 
-        # Проверка на "сломанный" ответ модели с тегами
-        if msg.content and "<||DSML||>" in msg.content:
-            await message.answer("⚠️ Произошел сбой в модели. Попробуй переформулировать запрос или используй формат '2026-12-06 11:28'.")
-            return
-
-        if msg.tool_calls:
-            messages.append(msg)
-            for tool_call in msg.tool_calls:
-                func_name = tool_call.function.name
-                args = json.loads(tool_call.function.arguments)
+        # --- РУЧНОЙ ПАРСИНГ ОТВЕТА (ЕСЛИ МОДЕЛЬ ВСЁ РАВНО СЛОМАЛАСЬ) ---
+        if "set_reminder" in answer_text:
+            # Ищем дату в тексте
+            match = re.search(r'(\d{4}-\d{2}-\d{2} \d{2}:\d{2})', answer_text)
+            if match:
+                target_time = match.group(1)
+                # Ищем текст напоминания (всё, что в кавычках или после "напомнить")
+                text_match = re.search(r'напомнить\s+(.*?)(?:в|\d{4})', answer_text, re.IGNORECASE)
+                reminder_text = text_match.group(1).strip() if text_match else "Напоминание"
                 
-                print(f"🔧 Бот использует инструмент: {func_name}({args})")
-                
-                try:
-                    if func_name == "calculator":
-                        result = calculator(**args)
-                    elif func_name == "web_search":
-                        result = web_search(**args)
-                    elif func_name == "add_db_note":
-                        result = add_db_note(**args)
-                    elif func_name == "read_db_notes":
-                        result = read_db_notes()
-                    elif func_name == "get_current_time":
-                        result = get_current_time()
-                    elif func_name == "create_text_file":
-                        result = create_text_file(**args)
-                        if not str(result).startswith("ERROR"):
-                            file_to_send = result
-                    elif func_name == "set_reminder":
-                        result = add_reminder(chat_id, **args)
-                    else:
-                        result = "Неизвестный инструмент"
-                except Exception as tool_err:
-                    result = f"Ошибка выполнения инструмента: {tool_err}"
-                
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tool_call.id,
-                    "content": str(result)
-                })
+                result = add_reminder(chat_id, reminder_text, target_time)
+                await message.answer(result)
+                return # Выходим
+            else:
+                await message.answer("⚠️ Я понял, что нужно напомнить, но не смог распознать дату. Напиши её четко: '2026-12-06 15:00'.")
+                return
 
-            second_response = client.chat.completions.create(
-                model="deepseek-chat",
-                messages=messages
-            )
-            final_answer = second_response.choices[0].message.content
-        else:
-            final_answer = msg.content
+        if "calculator" in answer_text:
+            match = re.search(r'(\d+[\+\-\*\/]\d+)', answer_text)
+            if match:
+                result = calculator(match.group(1))
+                await message.answer(f"🧮 Результат: {result}")
+                return
 
-        user_histories[chat_id].append({"role": "assistant", "content": final_answer})
-        await message.answer(final_answer)
-
-        if file_to_send:
-            from aiogram.types import FSInputFile
-            document = FSInputFile(file_to_send)
-            await message.answer_document(document, caption=f"📄 Вот ваш файл: {file_to_send}")
+        # Если ничего не сломалось — просто отвечаем
+        user_histories[chat_id].append({"role": "assistant", "content": answer_text})
+        await message.answer(answer_text)
 
     except Exception as e:
         await message.answer(f"Произошла ошибка: {e}")
-        user_histories[chat_id].append({"role": "assistant", "content": "Ошибка обработки запроса."})
 
 # --- ЗАПУСК ---
 async def main():
-    scheduler.start() # Запускаем планировщик напоминаний
-    print("Бот запущен! Нажми Ctrl+C для остановки.")
+    scheduler.start()
+    print("Бот запущен!")
     await dp.start_polling(bot)
 
 if __name__ == "__main__":
