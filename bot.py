@@ -218,14 +218,20 @@ async def handle_image(message: types.Message):
             encoded_string = base64.b64encode(image_file.read()).decode('utf-8')
 
         # Отправляем запрос в DeepSeek
+                # Отправляем запрос в DeepSeek Vision
         response = client.chat.completions.create(
-           model="deepseek-v4-flash-vision-exp", 
+            model="deepseek-flash",  # Актуальная модель с поддержкой зрения
             messages=[
                 {
                     "role": "user",
                     "content": [
                         {"type": "text", "text": "Что изображено на этой картинке? Опиши подробно."},
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{encoded_string}"}}
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": f"data:image/jpeg;base64,{encoded_string}"
+                            }
+                        }
                     ]
                 }
             ]
