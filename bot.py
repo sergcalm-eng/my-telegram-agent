@@ -190,69 +190,8 @@ async def handle_message(message: types.Message):
         await message.answer(f"Произошла ошибка: {e}")
         # Важно: чтобы ошибка не ломала память навсегда
         user_histories[chat_id].append({"role": "assistant", "content": "Ошибка обработки запроса."})
-# --- ОБРАБОТЧИК КАРТИНОК (VISION) ---
-import base64
 
-@dp.message(lambda message: message.photo or message.document)
-async def handle_image(message: types.Message):
-    # Определяем, что нам прислали (фото или документ-картинку)
-    if message.photo:
-        file_id = message.photo[-1].file_id # Берем картинку в макс. качестве
-        file = await bot.get_file(file_id)
-    elif message.document and message.document.mime_type.startswith("image/"):
-        file_id = message.document.file_id
-        file = await bot.get_file(file_id)
-    else:
-        await message.answer("Пожалуйста, отправь картинку или фото.")
-        return
 
-    await message.answer("👀 Смотрю на картинку...")
-
-    # Скачиваем картинку во временный файл
-    temp_filename = f"temp_{file_id}.jpg"
-    await bot.download_file(file.file_path, destination=temp_filename)
-
-    try:
-        # Читаем картинку и кодируем в Base64
-        with open(temp_filename, "rb") as image_file:
-            encoded_string = base64.b64encode(image_file.read()).decode('utf-8')
-
-        # Отправляем запрос в DeepSeek
-                # Отправляем запрос в DeepSeek Vision
-        response = client.chat.completions.create(
-            model="deepseek-flash",  # Актуальная модель с поддержкой зрения
-            messages=[
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": "Что изображено на этой картинке? Опиши подробно."},
-                        {
-                            "type": "image_url",
-                            "image_url": {
-                                "url": f"data:image/jpeg;base64,{encoded_string}"
-                            }
-                        }
-                    ]
-                }
-            ]
-        )
-        answer = response.choices[0].message.content
-        await message.answer(f"🖼️ Вот что я вижу:\n\n{answer}")
-
-    except Exception as e:
-        await message.answer(f"Ошибка при анализе картинки: {e}")
-    finally:
-        # Удаляем временный файл, чтобы не засорять сервер
-        if os.path.exists(temp_filename):
-            os.remove(temp_filename)
-
-# --- ЗАПУСК ---
-async def main():
-    print("Бот запущен! Нажми Ctrl+C для остановки.")
-    await dp.start_polling(bot)
-
-if __name__ == "__main__":
-    asyncio.run(main())
 # --- ЗАПУСК ---
 async def main():
     print("Бот запущен! Нажми Ctrl+C для остановки.")
