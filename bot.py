@@ -89,20 +89,35 @@ async def cmd_start(message: types.Message):
     user_histories[message.chat.id].clear()
     await message.answer("Привет! Я твой ИИ-агент. Я умею искать в интернете, узнавать время, создавать файлы и присылать их тебе!")
 
+
+# --- ОБРАБОТЧИКИ TELEGRAM ---
+@dp.message(Command("start"))
+async def cmd_start(message: types.Message):
+    user_histories[message.chat.id].clear()
+    await message.answer("Привет! Я твой ИИ-агент. Напиши мне что-нибудь, и я постараюсь помочь. Я умею искать в интернете, считать, создавать файлы и вести учет расходов (если ты обновил код).")
+
+@dp.message(Command("reset"))
+async def cmd_reset(message: types.Message):
+    user_histories[message.chat.id].clear()
+    await message.answer("🧹 История диалога очищена. О чем поговорим с чистого листа?")
+
 @dp.message()
 async def handle_message(message: types.Message):
     chat_id = message.chat.id
     user_text = message.text
     
+    # 1. Добавляем сообщение в память
     user_histories[chat_id].append({"role": "user", "content": user_text})
     
+    # 2. Обрезаем память (оставляем 10 последних)
     if len(user_histories[chat_id]) > 10:
         user_histories[chat_id] = user_histories[chat_id][-10:]
 
     await message.answer("🤔 Думаю...")
 
+    # 3. Формируем запрос к DeepSeek
     messages = [
-        {"role": "system", "content": "Ты — полезный ИИ-агент. Отвечай коротко и по делу. Если пользователь просит создать файл или отчет, используй create_text_file."}
+        {"role": "system", "content": "Ты — полезный ИИ-агент. Отвечай коротко и по делу. Если нужно найти информацию — используй поиск. Если нужно посчитать — используй калькулятор."}
     ] + user_histories[chat_id]
 
     try:
@@ -113,36 +128,47 @@ async def handle_message(message: types.Message):
             tool_choice="auto"
         )
         msg = response.choices[0].message
-        file_to_send = None # Переменная для хранения имени файла
+        file_to_send = None
 
+        # 4. Обработка вызова инструментов (с защитой от ошибки tool_calls)
         if msg.tool_calls:
+            messages.append(msg) # Обязательно добавляем запрос ассистента
+            
             for tool_call in msg.tool_calls:
                 func_name = tool_call.function.name
                 args = json.loads(tool_call.function.arguments)
                 
                 print(f"🔧 Бот использует инструмент: {func_name}({args})")
                 
-                if func_name == "calculator":
-                    result = calculator(**args)
-                elif func_name == "web_search":
-                    result = web_search(**args)
-                elif func_name == "save_note":
-                    result = save_note(**args)
-                elif func_name == "read_notes":
-                    result = read_notes()
-                elif func_name == "get_current_time":
-                    result = get_current_time()
-                elif func_name == "create_text_file":
-                    result = create_text_file(**args)
-                    if not result.startswith("ERROR"):
-                        file_to_send = result # Запоминаем, что нужно отправить файл
-                else:
-                    result = "Неизвестный инструмент"
+                # Защита: если инструмент упадет с ошибкой, бот не сломается
+                try:
+                    if func_name == "calculator":
+                        result = calculator(**args)
+                    elif func_name == "web_search":
+                        result = web_search(**args)
+                    elif func_name == "save_note":
+                        result = save_note(**args)
+                    elif func_name == "read_notes":
+                        result = read_notes()
+                    elif func_name == "get_current_time":
+                        result = get_current_time()
+                    elif func_name == "create_text_file":
+                        result = create_text_file(**args)
+                        if not str(result).startswith("ERROR"):
+                            file_to_send = result
+                    else:
+                        result = "Неизвестный инструмент"
+                except Exception as tool_err:
+                    result = f"Ошибка выполнения инструмента: {tool_err}"
                 
-                messages.append(msg)
-                messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": str(result)})
+                # Обязательно отвечаем на каждый tool_call
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tool_call.id,
+                    "content": str(result)
+                })
 
-            # Просим модель сформулировать ответ
+            # Второй запрос, чтобы модель сформулировала ответ на основе данных
             second_response = client.chat.completions.create(
                 model="deepseek-chat",
                 messages=messages
@@ -151,10 +177,10 @@ async def handle_message(message: types.Message):
         else:
             final_answer = msg.content
 
+        # 5. Сохраняем ответ и отправляем пользователю
         user_histories[chat_id].append({"role": "assistant", "content": final_answer})
         await message.answer(final_answer)
 
-        # Если был создан файл — отправляем его в чат
         if file_to_send:
             from aiogram.types import FSInputFile
             document = FSInputFile(file_to_send)
@@ -162,6 +188,8 @@ async def handle_message(message: types.Message):
 
     except Exception as e:
         await message.answer(f"Произошла ошибка: {e}")
+        # Важно: чтобы ошибка не ломала память навсегда
+        user_histories[chat_id].append({"role": "assistant", "content": "Ошибка обработки запроса."})
 
 # --- ЗАПУСК ---
 async def main():
