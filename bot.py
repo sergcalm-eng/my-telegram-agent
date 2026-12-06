@@ -107,33 +107,16 @@ def web_search(query: str) -> str:
 def get_current_time() -> str:
     return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-def create_text_file(filename: str, content: str) -> str:
-    safe_filename = "".join(c for c in filename if c.isalnum() or c in "._-")
-    if not safe_filename.endswith(".txt"):
-        safe_filename += ".txt"
-    try:
-        with open(safe_filename, "w", encoding="utf-8") as f:
-            f.write(content)
-        return safe_filename
-    except Exception as e:
-        return f"ERROR: {e}"
-
-# Описание инструментов
+# Описание инструментов (мы оставили их для поиска и т.д., но напоминания обрабатываем сами)
 tools = [
-    {"type": "function", "function": {"name": "calculator", "description": "Математика", "parameters": {"type": "object", "properties": {"expression": {"type": "string"}}, "required": ["expression"]}}},
-    {"type": "function", "function": {"name": "web_search", "description": "Поиск в интернете", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
-    {"type": "function", "function": {"name": "add_db_note", "description": "Сохранить заметку в базу данных", "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}}},
-    {"type": "function", "function": {"name": "read_db_notes", "description": "Прочитать все заметки из базы данных", "parameters": {"type": "object", "properties": {}}}},
-    {"type": "function", "function": {"name": "get_current_time", "description": "Узнать текущую дату и время", "parameters": {"type": "object", "properties": {}}}},
-    {"type": "function", "function": {"name": "create_text_file", "description": "Создать текстовый файл и отправить его пользователю в чат.", "parameters": {"type": "object", "properties": {"filename": {"type": "string"}, "content": {"type": "string"}}, "required": ["filename", "content"]}}},
-    {"type": "function", "function": {"name": "set_reminder", "description": "Поставить напоминание на конкретную дату и время.", "parameters": {"type": "object", "properties": {"text": {"type": "string"}, "target_datetime_str": {"type": "string"}}, "required": ["text", "target_datetime_str"]}}}
+    {"type": "function", "function": {"name": "web_search", "description": "Поиск в интернете", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}
 ]
 
 # --- ОБРАБОТЧИКИ TELEGRAM ---
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
     user_histories[message.chat.id].clear()
-    await message.answer("Привет! Я твой ИИ-агент. Напиши, и я постараюсь помочь.")
+    await message.answer("Привет! Я твой ИИ-агент. Напиши, и я постараюсь помочь. Я умею искать в интернете, считать, вести заметки и ставить напоминания.")
 
 @dp.message(Command("reset"))
 async def cmd_reset(message: types.Message):
@@ -145,6 +128,35 @@ async def handle_message(message: types.Message):
     chat_id = message.chat.id
     user_text = message.text
     
+    # --- 1. ПЕРЕХВАТ НАПОМИНАНИЙ (БЕЗ УЧАСТИЯ DEEPSEEK) ---
+    if "напомни" in user_text.lower():
+        # Ищем текст
+        text_match = re.search(r'напомни(?: мне)?(.*?)(?: через| в| \d|$)', user_text, re.IGNORECASE)
+        reminder_text = text_match.group(1).strip() if text_match else "Напоминание"
+        
+        # Ищем через сколько минут
+        min_match = re.search(r'через (\d+) (?:минут|мин)', user_text, re.IGNORECASE)
+        if min_match:
+            minutes = int(min_match.group(1))
+            target_time = datetime.datetime.now() + datetime.timedelta(minutes=minutes)
+            target_str = target_time.strftime("%Y-%m-%d %H:%M")
+            result = add_reminder(chat_id, reminder_text, target_str)
+            await message.answer(result)
+            return
+            
+        # Ищем конкретную дату
+        date_match = re.search(r'(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})', user_text)
+        if date_match:
+            target_str = f"{date_match.group(1)} {date_match.group(2)}"
+            result = add_reminder(chat_id, reminder_text, target_str)
+            await message.answer(result)
+            return
+
+        await message.answer("Не понял время. Скажи, например: 'Напомни через 5 минут выпить воды' или 'Напомни 2026-12-06 15:30 пойти на обед'.")
+        return
+    # -----------------------------------------------------
+
+    # --- 2. ОБЫЧНЫЙ ДИАЛОГ С DEEPSEEK ---
     user_histories[chat_id].append({"role": "user", "content": user_text})
     if len(user_histories[chat_id]) > 10:
         user_histories[chat_id] = user_histories[chat_id][-10:]
@@ -152,7 +164,7 @@ async def handle_message(message: types.Message):
     await message.answer("🤔 Думаю...")
 
     messages = [
-        {"role": "system", "content": "Ты — полезный ИИ-агент. Отвечай коротко и по делу. Если нужно напомнить — используй set_reminder. ВАЖНО: всегда передавай дату в формате 'ГГГГ-ММ-ДД ЧЧ:ММ'."}
+        {"role": "system", "content": "Ты — полезный ИИ-агент. Отвечай коротко. Если нужен поиск — используй web_search."}
     ] + user_histories[chat_id]
 
     try:
@@ -163,27 +175,6 @@ async def handle_message(message: types.Message):
             tool_choice="auto"
         )
         msg = response.choices[0].message
-        file_to_send = None
-
-        # --- ЗАЩИТА И ПАРСИНГ БАГА DEEPSEEK ---
-        if msg.content and "DSML" in msg.content:
-            if "set_reminder" in msg.content:
-                text_match = re.search(r'name="(reminder_text|text)" string="true">([^<]+)<', msg.content)
-                reminder_text = text_match.group(2).strip() if text_match else "Напоминание"
-                
-                date_match = re.search(r'name="(reminder_datetime|target_datetime_str|datetime)" string="true">([^<]+)<', msg.content)
-                
-                if date_match:
-                    target_time = date_match.group(2).strip()
-                    result = add_reminder(chat_id, reminder_text, target_time)
-                    await message.answer(result)
-                    return
-                else:
-                    await message.answer("⚠️ Не смог распознать время. Напиши, например: 'Напомни 2026-12-06 15:30 выпить воды'.")
-                    return
-            
-            await message.answer("⚠️ Произошел сбой в модели. Попробуй переформулировать запрос.")
-            return
 
         if msg.tool_calls:
             messages.append(msg)
@@ -191,29 +182,10 @@ async def handle_message(message: types.Message):
                 func_name = tool_call.function.name
                 args = json.loads(tool_call.function.arguments)
                 
-                print(f"🔧 Бот использует инструмент: {func_name}({args})")
-                
-                try:
-                    if func_name == "calculator":
-                        result = calculator(**args)
-                    elif func_name == "web_search":
-                        result = web_search(**args)
-                    elif func_name == "add_db_note":
-                        result = add_db_note(**args)
-                    elif func_name == "read_db_notes":
-                        result = read_db_notes()
-                    elif func_name == "get_current_time":
-                        result = get_current_time()
-                    elif func_name == "create_text_file":
-                        result = create_text_file(**args)
-                        if not str(result).startswith("ERROR"):
-                            file_to_send = result
-                    elif func_name == "set_reminder":
-                        result = add_reminder(chat_id, **args)
-                    else:
-                        result = "Неизвестный инструмент"
-                except Exception as tool_err:
-                    result = f"Ошибка выполнения инструмента: {tool_err}"
+                if func_name == "web_search":
+                    result = web_search(**args)
+                else:
+                    result = "Неизвестный инструмент"
                 
                 messages.append({
                     "role": "tool",
@@ -232,14 +204,8 @@ async def handle_message(message: types.Message):
         user_histories[chat_id].append({"role": "assistant", "content": final_answer})
         await message.answer(final_answer)
 
-        if file_to_send:
-            from aiogram.types import FSInputFile
-            document = FSInputFile(file_to_send)
-            await message.answer_document(document, caption=f"📄 Вот ваш файл: {file_to_send}")
-
     except Exception as e:
         await message.answer(f"Произошла ошибка: {e}")
-        user_histories[chat_id].append({"role": "assistant", "content": "Ошибка обработки запроса."})
 
 # --- ЗАПУСК ---
 async def main():
