@@ -122,12 +122,18 @@ async def cmd_start(message: types.Message):
 async def cmd_reset(message: types.Message):
     user_histories[message.chat.id].clear()
     await message.answer("🧹 История диалога очищена.")
-
 @dp.message()
 async def handle_message(message: types.Message):
     chat_id = message.chat.id
     user_text = message.text
     
+    # --- 0. ПЕРЕХВАТ ВРЕМЕНИ (БЕЗ DEEPSEEK) ---
+    if "сколько" in user_text.lower() and "врем" in user_text.lower():
+        now = datetime.datetime.now().strftime("%H:%M:%S, %d.%m.%Y")
+        await message.answer(f"🕒 Сейчас {now}")
+        return
+    # ------------------------------------------
+
     # --- 1. ПЕРЕХВАТ НАПОМИНАНИЙ (БЕЗ УЧАСТИЯ DEEPSEEK) ---
     if "напомни" in user_text.lower():
         # Ищем текст
