@@ -40,7 +40,6 @@ def add_reminder(chat_id: int, text: str, target_datetime_str: str) -> str:
     try:
         target_time = datetime.datetime.strptime(target_datetime_str, "%Y-%m-%d %H:%M")
                 # Корректировка на московское время (UTC+3)
-        target_time = target_time + datetime.timedelta(hours=3)
         if target_time < datetime.datetime.now():
             return "Ошибка: указанное время уже прошло."
         scheduler.add_job(send_reminder, 'date', run_date=target_time, args=[chat_id, text])
